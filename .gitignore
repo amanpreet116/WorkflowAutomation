@@ -1,0 +1,10 @@
+# Local environment (never commit real secrets)
+.env
+.env.local
+.env.*.local
+
+# OS / editor cruft
+.DS_Store
+*.swp
+.idea/
+.vscode/
