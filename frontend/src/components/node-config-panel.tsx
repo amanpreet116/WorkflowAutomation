@@ -1,10 +1,13 @@
 "use client";
 
 import { type Node } from "@xyflow/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-// A node's `kind` selects which config form to show. Only "http_request" and
-// "ai_processing" have bespoke forms; the rest use a generic JSON editor.
+import { ApiError, api, uploadFileToUrl } from "@/lib/api";
+
+// A node's `kind` selects which config form to show. "http_request",
+// "ai_processing" and "file_upload" have bespoke forms; the rest use a generic
+// JSON editor.
 export type NodeKind =
   | "file_upload"
   | "http_request"
@@ -26,9 +29,27 @@ export interface NodeData {
 const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 const AI_PROVIDERS = ["OpenAI", "Anthropic", "Google", "Local"];
 
+// Cron presets for the Scheduled Task node. Cron is interpreted in UTC by the
+// backend scheduler. "Custom" lets advanced users type a raw expression.
+const CRON_PRESETS: { label: string; value: string }[] = [
+  { label: "Every minute", value: "* * * * *" },
+  { label: "Every 5 minutes", value: "*/5 * * * *" },
+  { label: "Every 15 minutes", value: "*/15 * * * *" },
+  { label: "Every hour", value: "0 * * * *" },
+  { label: "Daily at 9:00 (UTC)", value: "0 9 * * *" },
+  { label: "Weekdays at 9:00 (UTC)", value: "0 9 * * 1-5" },
+];
+
 const inputClass =
   "w-full rounded-md border border-gray-300 px-2 py-1.5 text-sm outline-none focus:border-gray-900 focus:ring-1 focus:ring-gray-900";
 const labelClass = "mb-1 block text-xs font-medium text-gray-700";
+
+function formatSize(bytes: number | undefined): string {
+  if (bytes == null) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 interface Props {
   node: Node<NodeData> | null;
@@ -42,23 +63,68 @@ export function NodeConfigPanel({ node, onSave, onClose }: Props) {
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [jsonText, setJsonText] = useState("{}");
   const [jsonError, setJsonError] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const config = node?.data.config ?? {};
     setDraft(config);
     setJsonText(JSON.stringify(config, null, 2));
     setJsonError(null);
+    setUploadProgress(null);
+    setUploadError(null);
   }, [node?.id]); // re-init only when a different node is selected
 
   if (!node) return null;
 
   const kind = node.data.kind;
+  const usesDraftForm =
+    kind === "http_request" ||
+    kind === "ai_processing" ||
+    kind === "file_upload" ||
+    kind === "scheduled_task";
   const set = (key: string, value: unknown) =>
     setDraft((d) => ({ ...d, [key]: value }));
 
+  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setUploadError(null);
+    setUploadProgress(0);
+    const contentType = file.type || "application/octet-stream";
+    try {
+      const { file_key, upload_url } = await api.createUploadUrl(
+        file.name,
+        contentType,
+      );
+      await uploadFileToUrl(upload_url, file, setUploadProgress);
+      // Store only the reference (key + metadata), never the file itself.
+      setDraft((d) => ({
+        ...d,
+        file_key,
+        filename: file.name,
+        size: file.size,
+        content_type: contentType,
+      }));
+      setUploadProgress(100);
+    } catch (err) {
+      setUploadProgress(null);
+      setUploadError(
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "Upload failed.",
+      );
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
   function handleSave() {
     if (!node) return;
-    if (kind !== "http_request" && kind !== "ai_processing") {
+    if (!usesDraftForm) {
       // Generic JSON editor: validate before saving.
       try {
         const parsed = JSON.parse(jsonText || "{}");
@@ -164,7 +230,118 @@ export function NodeConfigPanel({ node, onSave, onClose }: Props) {
           </div>
         )}
 
-        {kind !== "http_request" && kind !== "ai_processing" && (
+        {kind === "file_upload" && (
+          <div className="space-y-3">
+            <div>
+              <label className={labelClass}>File</label>
+              <p className="mb-2 text-xs text-gray-500">
+                The file uploads directly to storage. Only its reference (key) is
+                saved on the node.
+              </p>
+              <input
+                ref={fileInputRef}
+                type="file"
+                onChange={handleFileChange}
+                disabled={uploadProgress !== null && uploadProgress < 100}
+                className="block w-full text-xs text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-gray-900 file:px-3 file:py-2 file:text-xs file:font-medium file:text-white hover:file:bg-gray-800 disabled:opacity-60"
+              />
+            </div>
+
+            {uploadProgress !== null && (
+              <div>
+                <div className="mb-1 flex justify-between text-xs text-gray-600">
+                  <span>
+                    {uploadProgress < 100 ? "Uploading…" : "Upload complete"}
+                  </span>
+                  <span>{uploadProgress}%</span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded bg-gray-200">
+                  <div
+                    className={`h-full transition-all ${
+                      uploadProgress < 100 ? "bg-amber-500" : "bg-green-500"
+                    }`}
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {uploadError && (
+              <p className="rounded bg-red-50 px-2 py-1 text-xs text-red-700">
+                {uploadError}
+              </p>
+            )}
+
+            {draft.file_key ? (
+              <div className="space-y-1 rounded-md border border-gray-200 bg-gray-50 p-3 text-xs">
+                <div className="font-medium text-gray-900">
+                  {(draft.filename as string) ?? "Uploaded file"}
+                </div>
+                <div className="text-gray-500">
+                  {formatSize(draft.size as number | undefined)}
+                  {draft.content_type ? ` · ${draft.content_type}` : ""}
+                </div>
+                <div className="break-all font-mono text-[10px] text-gray-400">
+                  {draft.file_key as string}
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-gray-400">No file uploaded yet.</p>
+            )}
+          </div>
+        )}
+
+        {kind === "scheduled_task" && (
+          <div className="space-y-3">
+            <label className="flex items-center gap-2 text-sm text-gray-800">
+              <input
+                type="checkbox"
+                checked={(draft.active as boolean) ?? true}
+                onChange={(e) => set("active", e.target.checked)}
+                className="h-4 w-4 rounded border-gray-300"
+              />
+              Schedule active
+            </label>
+
+            <div>
+              <label className={labelClass}>Preset</label>
+              <select
+                className={inputClass}
+                value={
+                  CRON_PRESETS.some((p) => p.value === (draft.cron as string))
+                    ? (draft.cron as string)
+                    : "custom"
+                }
+                onChange={(e) => {
+                  if (e.target.value !== "custom") set("cron", e.target.value);
+                }}
+              >
+                {CRON_PRESETS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+                <option value="custom">Custom…</option>
+              </select>
+            </div>
+
+            <div>
+              <label className={labelClass}>Cron expression</label>
+              <input
+                className={`${inputClass} font-mono`}
+                placeholder="* * * * *"
+                value={(draft.cron as string) ?? ""}
+                onChange={(e) => set("cron", e.target.value)}
+              />
+              <p className="mt-1 text-xs text-gray-500">
+                Standard 5-field cron (min hour day month weekday), UTC. Runs are
+                checked once a minute.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {!usesDraftForm && (
           <div className="space-y-2">
             <label className={labelClass}>Config (JSON)</label>
             <p className="text-xs text-gray-500">

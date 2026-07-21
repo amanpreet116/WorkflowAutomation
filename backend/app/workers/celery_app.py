@@ -18,4 +18,12 @@ celery_app.conf.update(
     accept_content=["json"],
     timezone="UTC",
     enable_utc=True,
+    # Celery beat: fire the scheduled-trigger scan once a minute. A dedicated
+    # `beat` process (see docker-compose) publishes this; the worker executes it.
+    beat_schedule={
+        "scheduler-tick-every-minute": {
+            "task": "scheduler_tick",
+            "schedule": 60.0,
+        }
+    },
 )

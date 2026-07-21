@@ -16,9 +16,10 @@ Safety:
 from __future__ import annotations
 
 import uuid
-from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator
+from contextlib import asynccontextmanager, contextmanager
+from typing import Any, AsyncIterator, Iterator
 
+import redis
 import redis.asyncio as aioredis
 
 from app.core.config import settings
@@ -37,8 +38,19 @@ end
 DEFAULT_DISPATCH_TTL_SECONDS = 5.0
 
 
+def _dispatch_key(workflow_id: Any) -> str:
+    """The one lock key both the async (API) and sync (scheduler) paths contend
+    on, so a manual trigger and a scheduled trigger of the same workflow can never
+    both win."""
+    return f"lock:workflow:{workflow_id}"
+
+
 def _client() -> aioredis.Redis:
     return aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+
+
+def _client_sync() -> redis.Redis:
+    return redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
 
 
 @asynccontextmanager
@@ -70,5 +82,37 @@ def workflow_dispatch_lock(
     workflow_id: Any,
     ttl_seconds: float = DEFAULT_DISPATCH_TTL_SECONDS,
 ) -> Any:
-    """Lock guarding the dispatch of a single workflow's run."""
-    return redis_lock(f"lock:workflow:{workflow_id}", ttl_seconds)
+    """Async lock guarding the dispatch of a single workflow's run (API layer)."""
+    return redis_lock(_dispatch_key(workflow_id), ttl_seconds)
+
+
+@contextmanager
+def redis_lock_sync(
+    key: str,
+    ttl_seconds: float = DEFAULT_DISPATCH_TTL_SECONDS,
+) -> Iterator[bool]:
+    """Synchronous twin of :func:`redis_lock` for the Celery/scheduler layer.
+
+    Uses the same key, NX+TTL acquire and compare-and-delete release, so it
+    contends with the async lock on the identical Redis key.
+    """
+    token = str(uuid.uuid4())
+    client = _client_sync()
+    acquired = bool(client.set(key, token, nx=True, px=int(ttl_seconds * 1000)))
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            try:
+                client.eval(_RELEASE_LUA, 1, key, token)
+            except Exception:  # noqa: BLE001 - lock will expire via TTL anyway
+                pass
+        client.close()
+
+
+def workflow_dispatch_lock_sync(
+    workflow_id: Any,
+    ttl_seconds: float = DEFAULT_DISPATCH_TTL_SECONDS,
+) -> Any:
+    """Sync lock guarding dispatch of a single workflow's run (scheduler layer)."""
+    return redis_lock_sync(_dispatch_key(workflow_id), ttl_seconds)

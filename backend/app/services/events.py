@@ -57,6 +57,13 @@ def _summarize_output(output: dict[str, Any] | None) -> Any:
         return None
     if "status_code" in output:  # HTTP node
         return {"status_code": output.get("status_code")}
+    if "char_count" in output:  # OCR node
+        summary: dict[str, Any] = {"char_count": output.get("char_count")}
+        if output.get("page_count") is not None:
+            summary["page_count"] = output.get("page_count")
+        return summary
+    if output.get("file_key"):  # File Upload node
+        return {"file_key": output.get("file_key")}
     if output.get("placeholder"):
         return {"placeholder": True}
     return None

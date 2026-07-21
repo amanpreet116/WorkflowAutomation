@@ -7,6 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import router as auth_router
+from app.api.files import router as files_router
 from app.api.test_tasks import router as test_router
 from app.api.workflows import router as workflows_router
 from app.api.ws import router as ws_router
@@ -45,6 +46,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(workflows_router)
+app.include_router(files_router)
 app.include_router(test_router)
 app.include_router(ws_router)
 

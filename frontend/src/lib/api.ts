@@ -174,7 +174,47 @@ export const api = {
       { method: "GET" },
     );
   },
+
+  async createUploadUrl(
+    filename: string,
+    contentType: string,
+  ): Promise<PresignUpload> {
+    return request<PresignUpload>("/files/upload-url", {
+      method: "POST",
+      body: JSON.stringify({ filename, content_type: contentType }),
+    });
+  },
 };
+
+export interface PresignUpload {
+  file_key: string;
+  upload_url: string;
+}
+
+// Upload a file directly to a presigned MinIO URL (PUT), reporting progress.
+// Uses XMLHttpRequest because fetch() can't report upload progress.
+export function uploadFileToUrl(
+  uploadUrl: string,
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", uploadUrl);
+    if (file.type) xhr.setRequestHeader("Content-Type", file.type);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else reject(new Error(`Upload failed (HTTP ${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new Error("Upload failed (network error)"));
+    xhr.send(file);
+  });
+}
 
 // Build the WebSocket URL for a run's live event stream. The JWT is passed as a
 // query param since browsers can't set headers on a WebSocket handshake.

@@ -17,8 +17,10 @@ from __future__ import annotations
 from typing import Any
 
 # Node types/kinds allowed to have no incoming edge (they begin a workflow).
+# File Upload is a source node: its file is supplied client-side before the run,
+# so it legitimately has no incoming edge.
 START_NODE_TYPES: frozenset[str] = frozenset(
-    {"scheduled_task", "schedule", "trigger", "start"}
+    {"scheduled_task", "schedule", "trigger", "start", "file_upload"}
 )
 
 Graph = dict[str, Any]

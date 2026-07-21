@@ -72,11 +72,27 @@ def _predecessors(graph: dict) -> dict[str, set[str]]:
     return preds
 
 
-def _is_http_request(node: dict) -> bool:
-    if str(node.get("type") or "").lower() == "http_request":
-        return True
+def _node_kind(node: dict) -> str:
+    """Resolve a node's logical kind from its React Flow type or data.kind."""
+    node_type = str(node.get("type") or "").lower()
+    if node_type and node_type != "generic" and node_type != "default":
+        return node_type
     data = node.get("data") or {}
-    return isinstance(data, dict) and str(data.get("kind") or "").lower() == "http_request"
+    if isinstance(data, dict):
+        return str(data.get("kind") or "").lower()
+    return ""
+
+
+def _is_http_request(node: dict) -> bool:
+    return _node_kind(node) == "http_request"
+
+
+def _is_file_upload(node: dict) -> bool:
+    return _node_kind(node) == "file_upload"
+
+
+def _is_ocr(node: dict) -> bool:
+    return _node_kind(node) == "ocr"
 
 
 def _node_config(node: dict) -> dict:
@@ -180,12 +196,26 @@ def _enqueue_node(
 ) -> None:
     """Route a claimed node to its executor task based on node type."""
     # Imported lazily to avoid a circular import (tasks -> orchestrator -> tasks).
-    from app.workers.tasks import execute_http_request_node, execute_node_placeholder
+    from app.workers.tasks import (
+        execute_file_upload_node,
+        execute_http_request_node,
+        execute_node_placeholder,
+        execute_ocr_node,
+    )
 
     node_id = node["id"]
     if _is_http_request(node):
         upstream_outputs = _collect_upstream_outputs(session, run_id, upstream_ids)
         execute_http_request_node.delay(
+            str(run_id), node_id, _node_config(node), upstream_outputs
+        )
+    elif _is_file_upload(node):
+        # The file was uploaded client-side before the run; the executor just
+        # passes the stored key/metadata downstream.
+        execute_file_upload_node.delay(str(run_id), node_id, _node_config(node))
+    elif _is_ocr(node):
+        upstream_outputs = _collect_upstream_outputs(session, run_id, upstream_ids)
+        execute_ocr_node.delay(
             str(run_id), node_id, _node_config(node), upstream_outputs
         )
     else:
@@ -358,6 +388,55 @@ def execute_http_request(
         node_id,
         attempt,
         input_data={"config": node_config, "upstream_outputs": upstream_outputs},
+    )
+
+
+def execute_ocr(
+    task,
+    run_id_str: str,
+    node_id: str,
+    node_config: dict,
+    upstream_outputs: dict,
+) -> None:
+    """OCR node: download the upstream file and extract its text with retry on
+    transient failures (storage hiccups, missing engine)."""
+    from app.workers.nodes.ocr import execute as run_ocr
+
+    def attempt() -> dict:
+        # Download + OCR WITHOUT holding a DB connection across the work.
+        return run_ocr(node_config or {}, upstream_outputs or {})
+
+    _execute_with_retry(
+        task,
+        run_id_str,
+        node_id,
+        attempt,
+        input_data={"config": node_config, "upstream_outputs": upstream_outputs},
+    )
+
+
+def execute_file_upload(task, run_id_str: str, node_id: str, node_config: dict) -> None:
+    """File Upload node: the bytes were already uploaded to MinIO client-side, so
+    this executor simply emits the stored ``file_key`` + metadata as its output
+    for downstream nodes (OCR, AI, HTTP, ...) to consume via ``upstream_outputs``.
+    Downstream executors call ``storage.download_bytes(file_key)`` when they need
+    the actual content."""
+
+    def attempt() -> dict:
+        config = node_config or {}
+        file_key = config.get("file_key")
+        if not file_key:
+            # No file configured — retrying won't help.
+            raise ValueError("File Upload node has no file configured.")
+        return {
+            "file_key": file_key,
+            "filename": config.get("filename"),
+            "size": config.get("size"),
+            "content_type": config.get("content_type"),
+        }
+
+    _execute_with_retry(
+        task, run_id_str, node_id, attempt, input_data={"config": node_config}
     )
 
 

@@ -106,6 +106,12 @@ services:
     environment:
       CELERY_BROKER_URL: amqp://${RABBITMQ_USER:-workflow}:${RABBITMQ_PASSWORD:-workflow}@rabbitmq:5672//
       CELERY_RESULT_BACKEND: redis://redis:6379/1
+      # Postgres — in-network hostname (the host API uses localhost:5432).
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-workflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-workflow}
+      POSTGRES_DB: ${POSTGRES_DB:-workflow_platform}
       # Run-event pub/sub target (in-network hostname).
       REDIS_URL: redis://redis:6379/0
       # Object storage — in-network hostname for direct bytes read/write from
@@ -116,11 +122,31 @@ services:
       MINIO_USE_SSL: "false"
       MINIO_BUCKET: ${MINIO_BUCKET:-workflow-files}
     depends_on:
+      postgres:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
       redis:
         condition: service_healthy
       minio:
+        condition: service_healthy
+
+  # Celery beat: publishes the periodic `scheduler_tick` (every minute) onto the
+  # broker. The worker executes it and triggers due scheduled workflows. Runs as
+  # its own process so exactly one beat clock exists regardless of worker count.
+  beat:
+    build:
+      context: ../backend
+    container_name: wfp-beat
+    restart: unless-stopped
+    command: celery -A app.workers.celery_app beat --loglevel=info
+    environment:
+      CELERY_BROKER_URL: amqp://${RABBITMQ_USER:-workflow}:${RABBITMQ_PASSWORD:-workflow}@rabbitmq:5672//
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
 volumes:
