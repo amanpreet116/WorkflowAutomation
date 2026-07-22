@@ -40,6 +40,12 @@ class WorkflowRun(Base):
         index=True,
         nullable=False,
     )
+    workflow_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("workflow_versions.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
     status: Mapped[RunStatus] = mapped_column(
         run_status_enum,
         default=RunStatus.pending,

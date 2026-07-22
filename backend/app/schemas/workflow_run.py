@@ -12,6 +12,7 @@ class WorkflowRunRead(BaseModel):
 
     id: uuid.UUID
     workflow_id: uuid.UUID
+    workflow_version_id: uuid.UUID | None
     status: RunStatus
     triggered_by: uuid.UUID | None
     started_at: datetime | None

@@ -9,7 +9,14 @@ from app.db.session import get_db
 from app.models.user import User, UserRole
 from app.models.workflow import Workflow, WorkflowStatus
 from app.models.workflow_run import WorkflowRun
-from app.schemas.workflow import WorkflowCreate, WorkflowRead, WorkflowUpdate
+from app.schemas.workflow import (
+    WorkflowCreate,
+    WorkflowRead,
+    WorkflowTemplateCreate,
+    WorkflowTemplateRead,
+    WorkflowUpdate,
+    WorkflowVersionRead,
+)
 from app.schemas.workflow_run import (
     NodeExecutionRead,
     WorkflowRunDetail,
@@ -81,7 +88,9 @@ async def update_workflow(
 ) -> Workflow:
     workflow = await _get_workflow_or_404(db, workflow_id)
     _ensure_owner_or_admin(workflow, current_user)
-    return await workflow_service.update_workflow(db, workflow, payload)
+    return await workflow_service.update_workflow(
+        db, workflow, payload, actor_id=current_user.id
+    )
 
 
 @router.delete("/{workflow_id}", response_model=WorkflowRead)
@@ -93,7 +102,13 @@ async def delete_workflow(
     """Soft delete: mark the workflow as archived rather than removing the row."""
     workflow = await _get_workflow_or_404(db, workflow_id)
     _ensure_owner_or_admin(workflow, current_user)
-    return await workflow_service.set_status(db, workflow, WorkflowStatus.archived)
+    return await workflow_service.set_status(
+        db,
+        workflow,
+        WorkflowStatus.archived,
+        actor_id=current_user.id,
+        audit_action="delete",
+    )
 
 
 @router.post("/{workflow_id}/publish", response_model=WorkflowRead)
@@ -116,7 +131,74 @@ async def publish_workflow(
             },
         )
 
-    return await workflow_service.set_status(db, workflow, WorkflowStatus.published)
+    await workflow_service.create_workflow_version(
+        db, workflow, published_by=current_user.id
+    )
+    return await workflow_service.set_status(
+        db,
+        workflow,
+        WorkflowStatus.published,
+        actor_id=current_user.id,
+        audit_action="publish",
+    )
+
+
+@router.post(
+    "/{workflow_id}/save-as-template",
+    response_model=WorkflowTemplateRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def save_as_template(
+    workflow_id: uuid.UUID,
+    payload: WorkflowTemplateCreate,
+    current_user: User = Depends(require_role(UserRole.editor, UserRole.admin)),
+    db: AsyncSession = Depends(get_db),
+):
+    workflow = await _get_workflow_or_404(db, workflow_id)
+    _ensure_owner_or_admin(workflow, current_user)
+    return await workflow_service.create_workflow_template(
+        db,
+        created_by=current_user.id,
+        graph_json=workflow.graph_json,
+        data=payload,
+    )
+
+
+@router.get(
+    "/{workflow_id}/versions",
+    response_model=list[WorkflowVersionRead],
+)
+async def list_workflow_versions(
+    workflow_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[WorkflowVersionRead]:
+    workflow = await _get_workflow_or_404(db, workflow_id)
+    _ensure_owner_or_admin(workflow, current_user)
+    versions = await workflow_service.list_workflow_versions(db, workflow.id)
+    return [WorkflowVersionRead.model_validate(v) for v in versions]
+
+
+@router.post("/{workflow_id}/versions/{version_number}/rollback", response_model=WorkflowRead)
+async def rollback_workflow_version(
+    workflow_id: uuid.UUID,
+    version_number: int,
+    current_user: User = Depends(require_role(UserRole.editor, UserRole.admin)),
+    db: AsyncSession = Depends(get_db),
+) -> Workflow:
+    workflow = await _get_workflow_or_404(db, workflow_id)
+    _ensure_owner_or_admin(workflow, current_user)
+    version = await workflow_service.get_workflow_version(
+        db, workflow.id, version_number
+    )
+    if version is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workflow version not found.",
+        )
+    return await workflow_service.rollback_workflow_version(
+        db, workflow, version, actor_id=current_user.id
+    )
 
 
 @router.post(

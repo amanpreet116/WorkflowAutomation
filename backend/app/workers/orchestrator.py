@@ -31,7 +31,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.db.sync_session import SyncSessionLocal
-from app.models.workflow import Workflow
+from app.models.workflow import Workflow, WorkflowVersion
 from app.models.workflow_run import NodeExecution, RunStatus, WorkflowRun
 from app.services.dag import DagValidationError, topological_sort
 from app.services.events import publish_node_status, publish_run_status
@@ -53,6 +53,10 @@ _SKIP_MESSAGE = "Skipped: an upstream dependency failed or was skipped."
 # Graph helpers
 # --------------------------------------------------------------------------- #
 def _graph_for_run(session: Session, run: WorkflowRun) -> dict:
+    if run.workflow_version_id is not None:
+        version = session.get(WorkflowVersion, run.workflow_version_id)
+        if version is not None:
+            return version.graph_json or {}
     workflow = session.get(Workflow, run.workflow_id)
     return (workflow.graph_json if workflow else {}) or {}
 
@@ -93,6 +97,10 @@ def _is_file_upload(node: dict) -> bool:
 
 def _is_ocr(node: dict) -> bool:
     return _node_kind(node) == "ocr"
+
+
+def _is_email_notification(node: dict) -> bool:
+    return _node_kind(node) == "email_notification"
 
 
 def _node_config(node: dict) -> dict:
@@ -197,6 +205,7 @@ def _enqueue_node(
     """Route a claimed node to its executor task based on node type."""
     # Imported lazily to avoid a circular import (tasks -> orchestrator -> tasks).
     from app.workers.tasks import (
+        execute_email_node,
         execute_file_upload_node,
         execute_http_request_node,
         execute_node_placeholder,
@@ -207,6 +216,11 @@ def _enqueue_node(
     if _is_http_request(node):
         upstream_outputs = _collect_upstream_outputs(session, run_id, upstream_ids)
         execute_http_request_node.delay(
+            str(run_id), node_id, _node_config(node), upstream_outputs
+        )
+    elif _is_email_notification(node):
+        upstream_outputs = _collect_upstream_outputs(session, run_id, upstream_ids)
+        execute_email_node.delay(
             str(run_id), node_id, _node_config(node), upstream_outputs
         )
     elif _is_file_upload(node):
@@ -405,6 +419,29 @@ def execute_ocr(
     def attempt() -> dict:
         # Download + OCR WITHOUT holding a DB connection across the work.
         return run_ocr(node_config or {}, upstream_outputs or {})
+
+    _execute_with_retry(
+        task,
+        run_id_str,
+        node_id,
+        attempt,
+        input_data={"config": node_config, "upstream_outputs": upstream_outputs},
+    )
+
+
+def execute_email(
+    task,
+    run_id_str: str,
+    node_id: str,
+    node_config: dict,
+    upstream_outputs: dict,
+) -> None:
+    """Email Notification node: send a templated email and retry on transient
+    SMTP/network failures."""
+    from app.workers.nodes.email_notification import execute as run_email
+
+    def attempt() -> dict:
+        return run_email(node_config or {}, upstream_outputs or {})
 
     _execute_with_retry(
         task,

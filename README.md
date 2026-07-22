@@ -37,3 +37,19 @@ uvicorn app.main:app --reload
 ```
 
 The API will be available at http://localhost:8000 (interactive docs at http://localhost:8000/docs).
+
+
+### Celery
+
+```bash
+cd backend && source .venv/bin/activate
+set -a && source ../.env && set +a
+celery -A app.workers.celery_app worker --loglevel=info
+```
+
+### Infra (Postgres/Redis/RabbitMQ/MinIO):
+
+```bash
+docker compose -f docker/docker-compose.yml --env-file .env up -d
+docker compose -f docker/docker-compose.yml ps   # all should be healthy
+```

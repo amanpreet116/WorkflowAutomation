@@ -4,9 +4,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.sync_session import SyncSessionLocal
-from app.models.workflow import Workflow
+from app.models.workflow import Workflow, WorkflowStatus, WorkflowVersion
 from app.models.workflow_run import NodeExecution, RunStatus, WorkflowRun
 from app.services.dag import validate_dag
+from app.services.audit_service import add_audit_log
 from app.services.locks import workflow_dispatch_lock_sync
 
 
@@ -58,6 +59,14 @@ def trigger_run_sync(
 
         owner_id = workflow.owner_id
         wf_id = workflow.id
+        workflow_version_id = None
+        if workflow.status == WorkflowStatus.published:
+            version_row = session.execute(
+                select(WorkflowVersion)
+                .where(WorkflowVersion.workflow_id == wf_id)
+                .order_by(WorkflowVersion.version_number.desc())
+            ).scalar_one_or_none()
+            workflow_version_id = version_row.id if version_row else None
 
         with workflow_dispatch_lock_sync(wf_id) as acquired:
             if not acquired:
@@ -65,10 +74,19 @@ def trigger_run_sync(
 
             run = WorkflowRun(
                 workflow_id=wf_id,
+                workflow_version_id=workflow_version_id,
                 triggered_by=triggered_by or owner_id,
                 status=RunStatus.pending,
             )
             session.add(run)
+            session.flush()
+            add_audit_log(
+                session,
+                user_id=triggered_by or owner_id,
+                action="run-trigger",
+                resource_type="workflow",
+                resource_id=wf_id,
+            )
             session.commit()
             run_id = run.id
 

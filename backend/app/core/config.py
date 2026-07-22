@@ -59,6 +59,15 @@ class Settings(BaseSettings):
     # Lifetime of presigned upload/download URLs, in seconds.
     PRESIGNED_URL_EXPIRE_SECONDS: int = 900
 
+    # SMTP/email settings. For local dev, use a sandbox SMTP service like
+    # MailHog/Mailpit/Mailtrap rather than a real SMTP relay.
+    SMTP_HOST: str = "localhost"
+    SMTP_PORT: int = 1025
+    SMTP_USERNAME: str | None = None
+    SMTP_PASSWORD: str | None = None
+    SMTP_USE_TLS: bool = False
+    SMTP_FROM_ADDRESS: str = "no-reply@workflow.local"
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]

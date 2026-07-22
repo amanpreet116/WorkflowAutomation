@@ -43,6 +43,18 @@ def execute_http_request_node(
     )
 
 
+@celery_app.task(bind=True, name="execute_email_node", max_retries=3)
+def execute_email_node(
+    self,
+    run_id: str,
+    node_id: str,
+    node_config: dict,
+    upstream_outputs: dict,
+) -> None:
+    """Email Notification node execution; sends mail with retry/backoff."""
+    orchestrator.execute_email(self, run_id, node_id, node_config, upstream_outputs)
+
+
 @celery_app.task(bind=True, name="execute_file_upload_node", max_retries=3)
 def execute_file_upload_node(self, run_id: str, node_id: str, node_config: dict) -> None:
     """File Upload node: emit the client-uploaded file_key + metadata downstream."""
