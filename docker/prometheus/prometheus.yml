@@ -1,0 +1,36 @@
+# Prometheus scrape configuration for the AI Workflow Automation Platform.
+#
+# Two kinds of targets:
+#   * the FastAPI API, which runs on the HOST (not in this compose network), so
+#     it's reached via host.docker.internal (see the host-gateway mapping on the
+#     prometheus service in docker-compose.yml).
+#   * the Celery worker(s), which run inside this compose network and expose their
+#     own exporter on :9808. `dns_sd_configs` discovers every worker replica by
+#     resolving the `worker` service name to all of its container IPs.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: workflow-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["host.docker.internal:8000"]
+        labels:
+          component: api
+
+  - job_name: workflow-worker
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: ["worker"]
+        type: A
+        port: 9808
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: component
+        replacement: worker

@@ -15,15 +15,15 @@ Event ``type`` distinguishes the two kinds:
 from __future__ import annotations
 
 import json
-import logging
 from datetime import datetime, timezone
 from typing import Any
 
 import redis
 
 from app.core.config import settings
+from app.core.logging import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # One shared connection pool per process; publish is cheap and thread-safe.
 _client: redis.Redis | None = None
@@ -48,7 +48,7 @@ def publish_run_event(run_id: Any, event: dict[str, Any]) -> None:
         message = json.dumps(payload, default=str)
         _get_client().publish(run_channel(run_id), message)
     except Exception:  # noqa: BLE001 - never let event publishing break execution
-        logger.warning("Failed to publish run event for %s", run_id, exc_info=True)
+        logger.warning("events.publish_failed", run_id=str(run_id), exc_info=True)
 
 
 def _summarize_output(output: dict[str, Any] | None) -> Any:

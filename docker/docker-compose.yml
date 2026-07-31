@@ -100,9 +100,18 @@ services:
   worker:
     build:
       context: ../backend
-    container_name: wfp-worker
     restart: unless-stopped
+    deploy:
+      replicas: 3
     command: celery -A app.workers.celery_app worker --loglevel=info
+    # Prometheus scrapes each worker replica's exporter on this port (in-network,
+    # discovered via DNS). Not published to the host.
+    expose:
+      - "${WORKER_METRICS_PORT:-9808}"
+    # Fresh, empty multiprocess metrics dir per container start (tmpfs), so the
+    # prefork children can pool their Prometheus metrics for the exporter.
+    tmpfs:
+      - /tmp/prometheus_multiproc
     environment:
       CELERY_BROKER_URL: amqp://${RABBITMQ_USER:-workflow}:${RABBITMQ_PASSWORD:-workflow}@rabbitmq:5672//
       CELERY_RESULT_BACKEND: redis://redis:6379/1
@@ -121,6 +130,9 @@ services:
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
       MINIO_USE_SSL: "false"
       MINIO_BUCKET: ${MINIO_BUCKET:-workflow-files}
+      # Prometheus metrics: multiprocess mode + exporter port.
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus_multiproc
+      WORKER_METRICS_PORT: "${WORKER_METRICS_PORT:-9808}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -149,8 +161,51 @@ services:
       redis:
         condition: service_healthy
 
+  # Prometheus: scrapes the FastAPI /metrics endpoint (on the host, via
+  # host.docker.internal) and every Celery worker replica's exporter (:9808,
+  # discovered by DNS inside this network). Config in ./prometheus/prometheus.yml.
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: wfp-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    # Lets Prometheus (in the container) reach the API running on the host.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  # Grafana: auto-provisioned with the Prometheus datasource and the starter
+  # dashboard (both checked into ./grafana). Login with GRAFANA_ADMIN_* below.
+  grafana:
+    image: grafana/grafana:latest
+    container_name: wfp-grafana
+    restart: unless-stopped
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
 volumes:
   postgres_data:
   redis_data:
   rabbitmq_data:
   minio_data:
+  prometheus_data:
+  grafana_data:

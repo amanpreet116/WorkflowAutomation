@@ -30,11 +30,15 @@ import uuid
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.logging import get_logger
+from app.core.metrics import observe_node_execution
 from app.db.sync_session import SyncSessionLocal
 from app.models.workflow import Workflow, WorkflowVersion
 from app.models.workflow_run import NodeExecution, RunStatus, WorkflowRun
 from app.services.dag import DagValidationError, topological_sort
 from app.services.events import publish_node_status, publish_run_status
+
+logger = get_logger(__name__)
 
 _TERMINAL = {
     RunStatus.succeeded,
@@ -308,6 +312,7 @@ def _finalize_run(session: Session, run_id: uuid.UUID) -> None:
         run.status = RunStatus.succeeded
     run.finished_at = func.now()
     session.commit()
+    logger.info("run.finished", status=run.status.value)
     publish_run_status(run_id, run.status.value, error=run.error_message)
 
 
@@ -338,6 +343,7 @@ def start_run(run_id_str: str) -> None:
             run.error_message = f"Invalid graph: {exc}"
             run.finished_at = func.now()
             session.commit()
+            logger.warning("run.invalid_graph", error=str(exc))
             publish_run_status(run_id, run.status.value, error=run.error_message)
             return
 
@@ -354,6 +360,11 @@ def start_run(run_id_str: str) -> None:
         run.status = RunStatus.running
         run.started_at = func.now()
         session.commit()
+        logger.info(
+            "run.started",
+            levels=len(levels),
+            node_count=sum(len(level) for level in levels),
+        )
         publish_run_status(run_id, RunStatus.running.value)
 
         if not levels:
@@ -361,6 +372,7 @@ def start_run(run_id_str: str) -> None:
             run.status = RunStatus.succeeded
             run.finished_at = func.now()
             session.commit()
+            logger.info("run.finished", status=run.status.value, reason="empty")
             publish_run_status(run_id, run.status.value)
             return
 
@@ -495,10 +507,12 @@ def _execute_with_retry(
     outcome then advances the run.
     """
     run_id = uuid.UUID(run_id_str)
+    start = time.perf_counter()
 
     try:
         output = attempt()
     except Exception as exc:  # noqa: BLE001 - classified into transient/permanent
+        duration = time.perf_counter() - start
         transient = bool(getattr(exc, "transient", False))
         output = getattr(exc, "output", None) or None
         error = str(exc) or exc.__class__.__name__
@@ -517,9 +531,11 @@ def _execute_with_retry(
             output=output,
             error=error,
             input_data=input_data,
+            duration=duration,
         )
         return
 
+    duration = time.perf_counter() - start
     _finish_node(
         run_id,
         node_id,
@@ -527,6 +543,7 @@ def _execute_with_retry(
         output=output,
         error=None,
         input_data=input_data,
+        duration=duration,
     )
 
 
@@ -546,6 +563,7 @@ def _bump_retry_count(run_id: uuid.UUID, node_id: str, error: str) -> None:
         session.commit()
 
     new_count = row[0] if row else None
+    logger.warning("node.retry", retry_count=new_count, error=error)
     # A retry keeps the node in "running"; retry_count + error mark it as a retry.
     publish_node_status(
         run_id,
@@ -556,6 +574,17 @@ def _bump_retry_count(run_id: uuid.UUID, node_id: str, error: str) -> None:
     )
 
 
+def _resolve_node_type(session: Session, run_id: uuid.UUID, node_id: str) -> str:
+    """Best-effort lookup of a node's logical type (for metric labels)."""
+    run = session.get(WorkflowRun, run_id)
+    if run is None:
+        return "unknown"
+    node = _node_index(_graph_for_run(session, run)).get(node_id)
+    if node is None:
+        return "unknown"
+    return _node_kind(node) or "unknown"
+
+
 def _finish_node(
     run_id: uuid.UUID,
     node_id: str,
@@ -564,6 +593,7 @@ def _finish_node(
     output: dict | None,
     error: str | None,
     input_data: dict | None,
+    duration: float | None = None,
 ) -> None:
     with SyncSessionLocal() as session:
         node = _load_node(session, run_id, node_id)
@@ -578,7 +608,27 @@ def _finish_node(
         if node.started_at is None:
             node.started_at = func.now()
         retry_count = node.retry_count
+        node_type = _resolve_node_type(session, run_id, node_id)
         session.commit()
+
+        # Operational metrics: count + latency per node type, failures per type.
+        observe_node_execution(node_type, status.value, duration)
+
+        if status == RunStatus.failed:
+            logger.warning(
+                "node.finished",
+                node_type=node_type,
+                status=status.value,
+                retry_count=retry_count,
+                error=error,
+            )
+        else:
+            logger.info(
+                "node.finished",
+                node_type=node_type,
+                status=status.value,
+                retry_count=retry_count,
+            )
 
         # Publish this node's terminal state before advancing (which may publish
         # the next nodes' "running" events).

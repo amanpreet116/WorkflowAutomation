@@ -20,11 +20,14 @@ import redis.asyncio as aioredis
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.core.config import settings
+from app.core.logging import bound_contextvars, get_logger
 from app.core.security import decode_token
 from app.db.session import AsyncSessionLocal
 from app.models.user import User, UserRole
 from app.services import run_service, user_service, workflow_service
 from app.services.events import run_channel
+
+logger = get_logger(__name__)
 
 router = APIRouter(tags=["ws"])
 
@@ -86,14 +89,20 @@ async def _wait_for_disconnect(websocket: WebSocket) -> None:
 
 @router.websocket("/ws/runs/{run_id}")
 async def run_events_ws(websocket: WebSocket, run_id: uuid.UUID) -> None:
-    token = websocket.query_params.get("token")
-    user, close_code = await _authenticate_and_authorize(token, run_id)
-    if user is None:
-        # Reject during the handshake (before accept) with an app-specific code.
-        await websocket.close(code=close_code or _WS_UNAUTHENTICATED)
-        return
+    with bound_contextvars(run_id=str(run_id)):
+        token = websocket.query_params.get("token")
+        user, close_code = await _authenticate_and_authorize(token, run_id)
+        if user is None:
+            # Reject during the handshake (before accept) with an app-specific code.
+            logger.info("ws.rejected", close_code=close_code or _WS_UNAUTHENTICATED)
+            await websocket.close(code=close_code or _WS_UNAUTHENTICATED)
+            return
+        await _run_ws_session(websocket, run_id, user)
 
+
+async def _run_ws_session(websocket: WebSocket, run_id: uuid.UUID, user: User) -> None:
     await websocket.accept()
+    logger.info("ws.connected", user_id=str(user.id))
 
     channel = run_channel(run_id)
     redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
@@ -123,3 +132,4 @@ async def run_events_ws(websocket: WebSocket, run_id: uuid.UUID) -> None:
         except RuntimeError:
             # Already closed by the client.
             pass
+        logger.info("ws.disconnected")

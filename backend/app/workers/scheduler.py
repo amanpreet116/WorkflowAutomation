@@ -17,7 +17,6 @@ Two guards prevent duplicates:
 
 from __future__ import annotations
 
-import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -25,12 +24,13 @@ from typing import Any
 from croniter import croniter
 from sqlalchemy import select
 
+from app.core.logging import get_logger
 from app.db.sync_session import SyncSessionLocal
 from app.models.workflow import Workflow, WorkflowStatus
 from app.services import run_service
 from app.services.locks import _client_sync
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # The per-minute marker lives a little longer than a minute so a tick that runs a
 # few seconds late still sees it.
@@ -85,7 +85,9 @@ def _claim_minute_slot(workflow_id: uuid.UUID, now: datetime) -> bool:
     try:
         return bool(client.set(key, "1", nx=True, px=_FIRED_TTL_SECONDS * 1000))
     except Exception:  # noqa: BLE001 - if Redis is down, don't trigger blindly
-        logger.warning("Schedule slot claim failed for %s", workflow_id, exc_info=True)
+        logger.warning(
+            "scheduler.slot_claim_failed", workflow_id=str(workflow_id), exc_info=True
+        )
         return False
     finally:
         client.close()
@@ -121,7 +123,9 @@ def run_scheduler_tick(now: datetime | None = None) -> dict[str, int]:
             if not croniter.match(cron, now):
                 continue
         except (ValueError, KeyError):
-            logger.warning("Invalid cron %r for workflow %s", cron, workflow_id)
+            logger.warning(
+                "scheduler.invalid_cron", cron=cron, workflow_id=str(workflow_id)
+            )
             continue
 
         # Only the first tick in this minute for this workflow proceeds.
@@ -132,28 +136,32 @@ def run_scheduler_tick(now: datetime | None = None) -> dict[str, int]:
             run_id = run_service.trigger_run_sync(workflow_id)
             triggered += 1
             logger.info(
-                "Scheduled trigger fired workflow=%s run=%s cron=%r",
-                workflow_id,
-                run_id,
-                cron,
+                "scheduler.trigger_fired",
+                workflow_id=str(workflow_id),
+                run_id=str(run_id),
+                cron=cron,
             )
         except run_service.RunConflict:
             conflicts += 1
             logger.info(
-                "Scheduled trigger skipped workflow=%s (dispatch in progress)",
-                workflow_id,
+                "scheduler.trigger_skipped",
+                workflow_id=str(workflow_id),
+                reason="dispatch_in_progress",
             )
         except run_service.RunValidationError as exc:
             invalid += 1
             logger.warning(
-                "Scheduled trigger skipped workflow=%s (invalid graph: %s)",
-                workflow_id,
-                exc.errors,
+                "scheduler.trigger_skipped",
+                workflow_id=str(workflow_id),
+                reason="invalid_graph",
+                errors=exc.errors,
             )
         except run_service.RunNotFound:
             pass
         except Exception:  # noqa: BLE001 - one bad workflow must not kill the tick
-            logger.exception("Scheduled trigger errored for workflow=%s", workflow_id)
+            logger.exception(
+                "scheduler.trigger_errored", workflow_id=str(workflow_id)
+            )
 
     return {
         "scanned": scanned,

@@ -43,6 +43,20 @@ class Settings(BaseSettings):
     CELERY_BROKER_URL: str = "amqp://workflow:workflow@localhost:5672//"
     CELERY_RESULT_BACKEND: str = "redis://localhost:6380/1"
 
+    # RabbitMQ management API — used by the /metrics endpoint to read queue depth.
+    # Credentials mirror the broker's; the management UI/API lives on port 15672.
+    RABBITMQ_USER: str = "workflow"
+    RABBITMQ_PASSWORD: str = "workflow"
+    RABBITMQ_MANAGEMENT_URL: str = "http://localhost:15672"
+    # RabbitMQ vhost to inspect for queue depth ("/" is the default, URL-encoded
+    # to %2F when querying the management API).
+    RABBITMQ_VHOST: str = "/"
+
+    # Port the Celery worker exposes its Prometheus metrics on (scraped directly
+    # by Prometheus; separate from the API's /metrics since workers are their own
+    # processes).
+    WORKER_METRICS_PORT: int = 9808
+
     # Redis used for run-event pub/sub (separate concern from the Celery backend,
     # though it points at the same server). Pub/sub channels are not scoped by db.
     REDIS_URL: str = "redis://localhost:6380/0"

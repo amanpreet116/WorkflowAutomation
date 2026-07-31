@@ -15,14 +15,14 @@ and Celery tasks are sync, so blocking calls here are fine in both contexts.
 from __future__ import annotations
 
 import io
-import logging
 from datetime import timedelta
 
 from minio import Minio
 
 from app.core.config import settings
+from app.core.logging import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 _client: Minio | None = None
 
@@ -46,9 +46,9 @@ def init_storage() -> None:
     bucket = settings.MINIO_BUCKET
     if not client.bucket_exists(bucket):
         client.make_bucket(bucket)
-        logger.info("Created MinIO bucket %r", bucket)
+        logger.info("storage.bucket_created", bucket=bucket)
     else:
-        logger.debug("MinIO bucket %r already exists", bucket)
+        logger.debug("storage.bucket_exists", bucket=bucket)
 
 
 def _expiry() -> timedelta:

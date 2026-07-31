@@ -25,3 +25,7 @@ Pillow>=10.3.0
 pypdf>=4.2.0
 # Cron expression matching for the scheduled-trigger beat task.
 croniter>=2.0.0
+# Structured (JSON) logging shared across the API and Celery workers.
+structlog>=24.1.0
+# Prometheus metrics: /metrics exposition (API) + multiprocess worker exporter.
+prometheus-client>=0.20.0
