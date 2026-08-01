@@ -89,6 +89,11 @@ async def _wait_for_disconnect(websocket: WebSocket) -> None:
 
 @router.websocket("/ws/runs/{run_id}")
 async def run_events_ws(websocket: WebSocket, run_id: uuid.UUID) -> None:
+    if settings.inline_execution:
+        # The serverless UI reads durable status from Postgres. Keeping a
+        # function alive for Redis pub/sub would waste the Hobby allowance.
+        await websocket.close(code=4404)
+        return
     with bound_contextvars(run_id=str(run_id)):
         token = websocket.query_params.get("token")
         user, close_code = await _authenticate_and_authorize(token, run_id)

@@ -43,3 +43,8 @@ include = ["app*"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.vercel.scripts]
+# Apply idempotent Alembic migrations during deployment before the Function is
+# published. DATABASE_URL is supplied by the Neon Marketplace integration.
+build = "alembic upgrade head"

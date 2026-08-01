@@ -1,8 +1,9 @@
+import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,10 +47,11 @@ async def lifespan(app: FastAPI):
     register_api_collectors()
     # Ensure the object-storage bucket exists. Don't hard-fail startup if MinIO
     # is briefly unavailable — the rest of the API should still come up.
-    try:
-        init_storage()
-    except Exception:  # noqa: BLE001
-        logger.warning("storage.init_failed", exc_info=True)
+    if not settings.inline_execution:
+        try:
+            init_storage()
+        except Exception:  # noqa: BLE001
+            logger.warning("storage.init_failed", exc_info=True)
     yield
 
 
@@ -152,3 +154,22 @@ def read_root() -> dict[str, str]:
 async def health(db: AsyncSession = Depends(get_db)) -> dict[str, str]:
     await db.execute(text("SELECT 1"))
     return {"status": "ok", "db": "connected"}
+
+
+@app.get("/cron/scheduler")
+def scheduled_workflow_tick(request: Request) -> dict[str, int]:
+    """Run the scheduler from Vercel Cron in the serverless profile.
+
+    Vercel Hobby invokes this at most once daily. The Docker deployment keeps
+    its existing once-per-minute Celery Beat scheduler.
+    """
+    if not settings.inline_execution:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    expected = settings.CRON_SECRET
+    supplied = request.headers.get("authorization", "")
+    if not expected or not secrets.compare_digest(supplied, f"Bearer {expected}"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+
+    from app.workers.scheduler import run_scheduler_tick
+
+    return run_scheduler_tick()

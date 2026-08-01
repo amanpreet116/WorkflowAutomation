@@ -6,10 +6,11 @@ The actual bytes never pass through FastAPI — the browser PUTs straight to Min
 
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from app.api.deps import require_role
+from app.core.config import settings
 from app.models.user import User, UserRole
 from app.services import storage
 
@@ -41,6 +42,11 @@ def create_upload_url(
 
     The key is namespaced per user and per upload so uploads never collide.
     """
+    if settings.inline_execution:
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail="File upload and OCR require the full Docker deployment.",
+        )
     file_key = (
         f"uploads/{current_user.id}/{uuid.uuid4()}/"
         f"{_safe_filename(payload.filename)}"

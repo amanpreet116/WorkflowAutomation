@@ -42,6 +42,10 @@ def run_channel(run_id: Any) -> str:
 
 def publish_run_event(run_id: Any, event: dict[str, Any]) -> None:
     """Publish a single event (JSON) to the run's channel. Best-effort."""
+    if settings.inline_execution:
+        # Run/node state is already persisted in Postgres. The Vercel frontend
+        # polls that canonical state instead of requiring a Redis pub/sub server.
+        return
     payload = dict(event)
     payload.setdefault("timestamp", datetime.now(timezone.utc).isoformat())
     try:

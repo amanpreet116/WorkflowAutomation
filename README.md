@@ -16,6 +16,11 @@ A production-grade, scoped workflow automation platform (in the spirit of n8n / 
 
 > _Placeholder — detailed setup, environment configuration, and Docker instructions coming soon._
 
+Deployment options:
+
+- [Vercel Hobby + Neon free deployment](docs/DEPLOY_VERCEL.md)
+- [Single-host Docker deployment](docs/DEPLOY.md)
+
 ### Frontend
 
 ```bash

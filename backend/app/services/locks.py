@@ -37,7 +37,6 @@ end
 # enough that a crash frees the workflow almost immediately.
 DEFAULT_DISPATCH_TTL_SECONDS = 5.0
 
-
 def _dispatch_key(workflow_id: Any) -> str:
     """The one lock key both the async (API) and sync (scheduler) paths contend
     on, so a manual trigger and a scheduled trigger of the same workflow can never

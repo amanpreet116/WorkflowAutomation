@@ -1,8 +1,11 @@
 import uuid
+from contextlib import contextmanager
+from typing import Iterator
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.db.sync_session import SyncSessionLocal
 from app.models.workflow import Workflow, WorkflowStatus, WorkflowVersion
 from app.models.workflow_run import NodeExecution, RunStatus, WorkflowRun
@@ -25,6 +28,31 @@ class RunValidationError(Exception):
 
 class RunConflict(Exception):
     """Another dispatch of the same workflow is already in progress."""
+
+
+@contextmanager
+def _dispatch_lock(session, workflow_id: uuid.UUID) -> Iterator[bool]:
+    """Use Postgres itself as the cross-instance lock on serverless runtimes.
+
+    The transaction-scoped advisory lock is released by the existing commit
+    immediately before task execution. Docker keeps the Redis lock shared with
+    Celery Beat.
+    """
+    if settings.inline_execution:
+        acquired = bool(
+            session.execute(
+                text(
+                    "SELECT pg_try_advisory_xact_lock("
+                    "hashtextextended(:workflow_id, 0))"
+                ),
+                {"workflow_id": str(workflow_id)},
+            ).scalar()
+        )
+        yield acquired
+        return
+
+    with workflow_dispatch_lock_sync(workflow_id) as acquired:
+        yield acquired
 
 
 def trigger_run_sync(
@@ -68,7 +96,7 @@ def trigger_run_sync(
             ).scalar_one_or_none()
             workflow_version_id = version_row.id if version_row else None
 
-        with workflow_dispatch_lock_sync(wf_id) as acquired:
+        with _dispatch_lock(session, wf_id) as acquired:
             if not acquired:
                 raise RunConflict()
 

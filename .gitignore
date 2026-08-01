@@ -2,6 +2,8 @@
 .env
 .env.local
 .env.*.local
+# Production secrets (the .example template IS committed).
+.env.prod
 
 # OS / editor cruft
 .DS_Store

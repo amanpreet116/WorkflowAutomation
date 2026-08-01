@@ -1,0 +1,30 @@
+# Production Prometheus config. Everything runs inside the compose network here
+# (unlike local dev, where the API runs on the host), so targets are in-network
+# service names — no host.docker.internal needed.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: workflow-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]
+        labels:
+          component: api
+
+  - job_name: workflow-worker
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: ["worker"]
+        type: A
+        port: 9808
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: component
+        replacement: worker

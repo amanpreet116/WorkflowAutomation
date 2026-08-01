@@ -61,6 +61,11 @@ class Settings(BaseSettings):
     # though it points at the same server). Pub/sub channels are not scoped by db.
     REDIS_URL: str = "redis://localhost:6380/0"
 
+    # Runtime profile. ``celery`` is the full Docker deployment. ``inline`` is
+    # for serverless platforms such as Vercel: tasks execute inside the request,
+    # Redis events are disabled, and the UI polls persisted run state.
+    EXECUTION_MODE: str = "celery"
+
     # MinIO (S3-compatible object storage). The API runs on the host, so the
     # default endpoint is the host-mapped port; presigned URLs it generates must
     # be reachable by the browser. The worker container overrides MINIO_ENDPOINT
@@ -81,6 +86,14 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: str | None = None
     SMTP_USE_TLS: bool = False
     SMTP_FROM_ADDRESS: str = "no-reply@workflow.local"
+
+    # Vercel sends this value as ``Authorization: Bearer <secret>`` when it
+    # invokes a configured cron route.
+    CRON_SECRET: str | None = None
+
+    @property
+    def inline_execution(self) -> bool:
+        return self.EXECUTION_MODE.strip().lower() == "inline"
 
     @property
     def cors_origins_list(self) -> list[str]:

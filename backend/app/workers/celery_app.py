@@ -20,6 +20,12 @@ celery_app = Celery(
 )
 
 celery_app.conf.update(
+    # On Vercel there is no always-on worker or broker. Eager mode preserves the
+    # existing orchestration semantics while executing bounded demo workflows
+    # inside the API invocation.
+    task_always_eager=settings.inline_execution,
+    task_eager_propagates=True,
+    task_store_eager_result=False,
     task_track_started=True,
     result_expires=3600,
     task_serializer="json",

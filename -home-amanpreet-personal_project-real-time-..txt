@@ -1,0 +1,1 @@
+/home/amanpreet/personal_project/real-time/.env

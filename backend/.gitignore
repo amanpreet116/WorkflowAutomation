@@ -12,6 +12,7 @@ env/
 # Env files
 .env
 .env.*
+!.env.vercel.example
 
 # Caches
 .ruff_cache/

@@ -78,6 +78,9 @@ function summarizeExecution(ne: NodeExecution): string | undefined {
 // Live-stream connection state for the currently-watched run.
 type WsStatus = "idle" | "connecting" | "connected" | "disconnected";
 
+const USE_POLLING =
+  process.env.NEXT_PUBLIC_REALTIME_MODE?.toLowerCase() === "polling";
+
 const WS_INDICATOR: Record<
   Exclude<WsStatus, "idle">,
   { label: string; dot: string; text: string }
@@ -599,7 +602,45 @@ function BuilderInner({ workflowId }: { workflowId?: string }) {
       // mark it handled so the reconnect effect doesn't double-open the socket.
       reconnectHandledRef.current = run.id;
       router.replace(`/workflows/${workflowId}?run=${run.id}`, { scroll: false });
-      openRunSocket(run.id);
+      if (USE_POLLING) {
+        // Inline/serverless execution normally finishes before POST /run
+        // returns. Read the persisted result instead of opening a Redis-backed
+        // WebSocket that does not exist in the Vercel profile.
+        const detail = await api.getRun(workflowId, run.id);
+        const byId: Record<string, string> = {};
+        for (const ne of detail.node_executions) byId[ne.node_id] = ne.status;
+        applyNodeStatuses(byId, "pending");
+
+        const entries: LogEntry[] = detail.node_executions.map((ne) => {
+          logIdRef.current += 1;
+          return {
+            id: logIdRef.current,
+            kind: "node",
+            nodeId: ne.node_id,
+            status: ne.status,
+            timestamp: ne.finished_at ?? ne.started_at ?? detail.created_at,
+            summary: summarizeExecution(ne),
+            isError: ne.status === "failed",
+          };
+        });
+        logIdRef.current += 1;
+        entries.push({
+          id: logIdRef.current,
+          kind: "run",
+          status: detail.status,
+          timestamp: detail.finished_at ?? detail.created_at,
+          summary: detail.error_message ?? undefined,
+          isError: detail.status === "failed",
+        });
+        setLogEntries(entries);
+        setWsStatus("idle");
+        showToast(
+          detail.status === "succeeded" ? "success" : "error",
+          `Run ${detail.status}.`,
+        );
+      } else {
+        openRunSocket(run.id);
+      }
     } catch (err) {
       const msg =
         err instanceof ApiError

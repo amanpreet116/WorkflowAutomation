@@ -1,5 +1,6 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 
@@ -9,6 +10,7 @@ sync_engine = create_engine(
     settings.database_url_sync,
     echo=False,
     pool_pre_ping=True,
+    poolclass=NullPool if settings.inline_execution else None,
 )
 
 SyncSessionLocal: sessionmaker[Session] = sessionmaker(
